@@ -20,6 +20,10 @@ window.__ModuleLoader__.load({
       .dsh-task-progress-button:hover { background: var(--dsw-alias-interactive-bg-hover, #8882); }
       .dsh-task-progress-dialog {
         box-sizing: border-box;
+        position: fixed;
+        inset: 0;
+        margin: auto;
+        z-index: 2147483000;
         width: min(440px, calc(100vw - 32px));
         max-height: calc(100vh - 48px);
         padding: 20px;
@@ -30,7 +34,8 @@ window.__ModuleLoader__.load({
         box-shadow: 0 16px 56px #0003;
       }
       .dsh-task-progress-dialog::backdrop { background: #11151d55; }
-      .dsh-task-progress-dialog header { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin-bottom: 16px; }
+      .dsh-task-progress-dialog header { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin-bottom: 16px; cursor: move; user-select: none; touch-action: none; }
+      .dsh-task-progress-dialog header button { cursor: pointer; }
       .dsh-task-progress-dialog h2 { margin: 0; font-size: 16px; font-weight: 600; }
       .dsh-task-progress-dialog form, .dsh-task-progress-dialog label { display: grid; gap: 6px; }
       .dsh-task-progress-dialog form { gap: 12px; }
@@ -88,6 +93,44 @@ window.__ModuleLoader__.load({
       const [question, setQuestion] = useState('');
       const [busy, setBusy] = useState(false);
       const [answer, setAnswer] = useState(null);
+      const drag = useRef(null);
+
+      function startDrag(event) {
+        if (event.button !== 0 || event.target.closest('button')) return;
+        const rect = dialog.current.getBoundingClientRect();
+        drag.current = {
+          id: event.pointerId,
+          startX: event.clientX,
+          startY: event.clientY,
+          dx: 0,
+          dy: 0,
+          left: rect.left,
+          right: rect.right,
+          top: rect.top,
+          bottom: rect.bottom,
+        };
+        event.currentTarget.setPointerCapture(event.pointerId);
+        event.preventDefault();
+      }
+
+      function moveDrag(event) {
+        const state = drag.current;
+        if (!state || state.id !== event.pointerId) return;
+        const clamp = (value, lower, upper) => Math.min(
+          Math.max(value, Math.min(lower, upper)),
+          Math.max(lower, upper),
+        );
+        state.dx = clamp(event.clientX - state.startX, 8 - state.left, window.innerWidth - 8 - state.right);
+        state.dy = clamp(event.clientY - state.startY, 8 - state.top, window.innerHeight - 8 - state.bottom);
+        dialog.current.style.transform = `translate(${state.dx}px, ${state.dy}px)`;
+      }
+
+      function endDrag(event) {
+        const state = drag.current;
+        if (!state || state.id !== event.pointerId) return;
+        drag.current = null;
+        event.currentTarget.releasePointerCapture?.(event.pointerId);
+      }
 
       const activeSelection = (running ? selection?.lastUsed ?? selection?.next : selection?.next ?? selection?.lastUsed)
         ?? catalog?.default;
@@ -115,8 +158,13 @@ window.__ModuleLoader__.load({
       }
 
       function openDialog() {
-        dialog.current?.showModal();
+        if (!dialog.current) return;
+        if (!dialog.current.open) dialog.current.show();
         void refreshCatalog();
+      }
+
+      function closeDialog() {
+        if (dialog.current?.open) dialog.current.close();
       }
 
       async function submit(event) {
@@ -126,7 +174,15 @@ window.__ModuleLoader__.load({
         setBusy(true);
         setAnswer(null);
         try {
-          setAnswer(await askProgress(route, question.trim()));
+          setAnswer(await Promise.race([
+            askProgress(route, question.trim()),
+            new Promise(resolve => {
+              setTimeout(() => resolve({
+                kind: 'error',
+                text: '查询超过 30 秒没有返回。任务可能已经结束，或者正在等你授权；可以先关掉窗口，处理完再查。',
+              }), 30000);
+            }),
+          ]));
         } catch {
           setAnswer({ kind: 'error', text: '进度查询未收到响应，请重试。' });
         } finally {
@@ -147,8 +203,18 @@ window.__ModuleLoader__.load({
         h('dialog', {
           ref: dialog, className: 'dsh-task-progress-dialog', 'aria-labelledby': headingId,
           onClose: () => trigger.current?.focus(),
+          onKeyDown: event => {
+            if (event.key !== 'Escape') return;
+            event.stopPropagation();
+            closeDialog();
+          },
         },
-        h('header', null,
+        h('header', {
+          onPointerDown: startDrag,
+          onPointerMove: moveDrag,
+          onPointerUp: endDrag,
+          onPointerCancel: endDrag,
+        },
           h('h2', { id: headingId }, '任务进度'),
           h('button', { type: 'button', className: 'dsh-task-progress-button', onClick: () => dialog.current?.close() }, '关闭')),
         h('form', { onSubmit: submit },

@@ -182,13 +182,30 @@ export async function readProgress(controller, agent, signal) {
     : { kind: 'session', sessionId: agent.id };
   // DSH puts the committed log and current in-flight assistant attempt in the opening frame.
   // Returning from the iterator closes its subscription immediately.
-  for await (const opening of controller.follow({
+  const frames = controller.follow({
     address,
     assistantStream: true,
     maxMessages: 80,
     turnWindow: { minMessages: 1, minTurns: 1 },
-  }, signal)) {
-    if (opening.type === 'snapshot') return summarize(opening, agent, Date.now());
+  }, signal)[Symbol.asyncIterator]();
+
+  // A stream that stops producing frames must not outlive the caller's timeout:
+  // race every pull against the abort signal instead of trusting the iterator.
+  const stopped = new Promise((_, reject) => {
+    const stop = () => reject(signal.reason instanceof Error ? signal.reason : new Error('progress read aborted'));
+    if (signal.aborted) stop();
+    else signal.addEventListener('abort', stop, { once: true });
+  });
+  stopped.catch(() => {});
+
+  try {
+    for (;;) {
+      const frame = await Promise.race([frames.next(), stopped]);
+      if (frame.done) break;
+      if (frame.value?.type === 'snapshot') return summarize(frame.value, agent, Date.now());
+    }
+  } finally {
+    void Promise.resolve(frames.return?.()).catch(() => {});
   }
   throw new Error('DSH did not return a live session snapshot');
 }
